@@ -4,6 +4,9 @@
 #include "Mold.h"
 
 #include <numbers>
+#include <algorithm>
+#include <cmath>
+#include <limits>
 
 #include "Application.h" //To get settings.
 #include "ExtruderTrain.h"
@@ -17,6 +20,183 @@
 
 namespace cura
 {
+
+namespace mold_studio
+{
+/* All dimensions are integer micrometers (Cura coord_t). The optional settings
+ * are deliberately opt-in: ordinary Cura Mold must remain byte-for-byte
+ * geometrically equivalent when mold_studio_enabled is absent/false.
+ *
+ * Experimental layer-geometry extension. It does NOT create independent scene
+ * objects/STL files; the slots separate printed regions in G-code.
+ */
+struct Options
+{
+    bool enabled = false;
+    int parts = 2;
+    coord_t split_gap = 500;
+    coord_t silicone_gap = 0;
+    coord_t tab_extension = 8000;
+    coord_t tab_width = 12000;
+    int tab_levels = 2;
+    coord_t inlet_diameter = 12000;
+    coord_t vent_diameter = 2000;
+    bool vents = true;
+};
+
+template<typename T>
+T settingOr(const Settings& settings, const char* key, T fallback)
+{
+    return settings.has(key, true) ? settings.get<T>(key) : fallback;
+}
+
+Options optionsFor(const Mesh& mesh)
+{
+    Options o;
+    const auto& settings = mesh.settings_;
+    o.enabled = settingOr<bool>(settings, "mold_studio_enabled", false);
+    if (! o.enabled) return o;
+    o.parts = std::clamp(settingOr<int>(settings, "mold_studio_parts", 2), 1, 4);
+    // Supported counts are 1, 2, and 4. 3 maps to 4 (quartering).
+    if (o.parts == 3) o.parts = 4;
+    o.split_gap = std::clamp(settingOr<coord_t>(settings, "mold_studio_split_gap", 500), coord_t(100), coord_t(3000));
+    o.silicone_gap = std::clamp(settingOr<coord_t>(settings, "mold_studio_silicone_gap", 0), coord_t(0), coord_t(50000));
+    o.tab_extension = std::clamp(settingOr<coord_t>(settings, "mold_studio_tab_extension", 8000), coord_t(2000), coord_t(30000));
+    o.tab_width = std::clamp(settingOr<coord_t>(settings, "mold_studio_tab_width", 12000), coord_t(4000), coord_t(40000));
+    o.tab_levels = std::clamp(settingOr<int>(settings, "mold_studio_tab_levels", 2), 0, 4);
+    o.inlet_diameter = std::clamp(settingOr<coord_t>(settings, "mold_studio_inlet_diameter", 12000), coord_t(2000), coord_t(30000));
+    o.vent_diameter = std::clamp(settingOr<coord_t>(settings, "mold_studio_vent_diameter", 2000), coord_t(500), coord_t(6000));
+    o.vents = settingOr<bool>(settings, "mold_studio_vents", true);
+    return o;
+}
+
+struct Bounds
+{
+    coord_t left = std::numeric_limits<coord_t>::max();
+    coord_t right = std::numeric_limits<coord_t>::lowest();
+    coord_t bottom = std::numeric_limits<coord_t>::max();
+    coord_t top = std::numeric_limits<coord_t>::lowest();
+
+    bool valid() const { return left < right && bottom < top; }
+    coord_t midX() const { return left / 2 + right / 2; }
+    coord_t midY() const { return bottom / 2 + top / 2; }
+};
+
+Bounds boundsOf(const Shape& shape)
+{
+    Bounds b;
+    for (const Polygon& poly : shape)
+    {
+        for (const Point2LL& p : poly)
+        {
+            b.left = std::min(b.left, static_cast<coord_t>(p.X));
+            b.right = std::max(b.right, static_cast<coord_t>(p.X));
+            b.bottom = std::min(b.bottom, static_cast<coord_t>(p.Y));
+            b.top = std::max(b.top, static_cast<coord_t>(p.Y));
+        }
+    }
+    return b;
+}
+
+Shape rectangle(coord_t x0, coord_t y0, coord_t x1, coord_t y1)
+{
+    Shape out;
+    if (x0 >= x1 || y0 >= y1) return out;
+    out.emplace_back(Polygon({ Point2LL(x0, y0), Point2LL(x1, y0),
+                               Point2LL(x1, y1), Point2LL(x0, y1) }, false));
+    return out;
+}
+
+// A tab is an external rectangular ear attached to an outer face of the mold.
+// Cutting the slot AFTER adding the ears keeps facing ear surfaces separate.
+Shape addTabs(Shape shell, const Bounds& b, const Options& o, int layer_nr, int layer_count)
+{
+    if (o.parts < 2 || o.tab_levels == 0 || ! b.valid()) return shell;
+    const coord_t mid_x = b.midX();
+    const coord_t mid_y = b.midY();
+    const coord_t tab_half = o.tab_width / 2;
+    const coord_t split_half = o.split_gap / 2;
+
+    // Avoid first/last layers: ears are deliberately short in Z, in several
+    // bands. Each ear spans at least two slice layers on usual layer heights.
+    const int band = std::max(2, layer_count / (o.tab_levels * 5 + 2));
+    bool at_tab_level = false;
+    for (int i = 1; i <= o.tab_levels; ++i)
+    {
+        const int anchor = (layer_count * i) / (o.tab_levels + 1);
+        if (std::abs(layer_nr - anchor) <= band / 2) at_tab_level = true;
+    }
+    if (! at_tab_level) return shell;
+
+    // Two exterior ears on opposite sides of the X split, at the front/back.
+    shell = shell.unionPolygons(rectangle(mid_x - tab_half, b.bottom - o.tab_extension, mid_x + tab_half, b.bottom + o.tab_width / 3));
+    shell = shell.unionPolygons(rectangle(mid_x - tab_half, b.top - o.tab_width / 3, mid_x + tab_half, b.top + o.tab_extension));
+    if (o.parts == 4)
+    {
+        shell = shell.unionPolygons(rectangle(b.left - o.tab_extension, mid_y - tab_half, b.left + o.tab_width / 3, mid_y + tab_half));
+        shell = shell.unionPolygons(rectangle(b.right - o.tab_width / 3, mid_y - tab_half, b.right + o.tab_extension, mid_y + tab_half));
+    }
+    (void)split_half;
+    return shell;
+}
+
+Shape splitParts(Shape shell, const Bounds& b, const Options& o)
+{
+    if (o.parts < 2 || ! b.valid()) return shell;
+    const coord_t pad = o.tab_extension + o.tab_width + o.split_gap;
+    const coord_t x = b.midX();
+    const coord_t y = b.midY();
+    Shape cuts = rectangle(x - o.split_gap / 2, b.bottom - pad, x + (o.split_gap + 1) / 2, b.top + pad);
+    if (o.parts == 4)
+    {
+        cuts = cuts.unionPolygons(rectangle(b.left - pad, y - o.split_gap / 2, b.right + pad, y + (o.split_gap + 1) / 2));
+    }
+    return shell.difference(cuts);
+}
+
+// Cut a pour inlet from the highest solid mold layers. Its circular projection
+// is centred over the master; where the model cavity is already open, the inlet
+// naturally merges with it (no redundant plastic is added).
+Shape circle(coord_t cx, coord_t cy, coord_t diameter)
+{
+    Polygon p(false);
+    constexpr int sides = 32;
+    const double radius = static_cast<double>(diameter) / 2.0;
+    for (int i = 0; i < sides; ++i)
+    {
+        const double a = (2.0 * std::numbers::pi * i) / sides;
+        p.push_back(Point2LL(cx + std::llround(radius * std::cos(a)),
+                             cy + std::llround(radius * std::sin(a))));
+    }
+    return Shape(p);
+}
+
+// A vent is a short lateral cut through the shell to the outside. This is a
+// manually verified STARTING geometry, NOT an automatic trapped-air detector.
+Shape cutChannels(Shape shell, const Bounds& original, const Bounds& outer,
+                  const Options& o, int layer_nr, int layer_count)
+{
+    if (! original.valid() || ! outer.valid()) return shell;
+    const int top_bands = std::max(2, layer_count / 30);
+    if (layer_nr < layer_count - top_bands) return shell;
+
+    // Upper pour port: projection along the Z axis, open at the top where the
+    // casting cavity permits it. Retain classic mold geometry below.
+    shell = shell.difference(circle(original.midX(), original.midY(), o.inlet_diameter));
+
+    if (o.vents)
+    {
+        const coord_t y1 = original.bottom + (original.top - original.bottom) / 3;
+        const coord_t y2 = original.bottom + 2 * (original.top - original.bottom) / 3;
+        const coord_t r = o.vent_diameter / 2;
+        // Side vents connect the original cavity boundary to each outer edge.
+        shell = shell.difference(rectangle(outer.left - r, y1 - r, original.left + r, y1 + r));
+        shell = shell.difference(rectangle(original.right - r, y2 - r, outer.right + r, y2 + r));
+    }
+    return shell;
+}
+} // namespace mold_studio
+
 
 void Mold::process(std::vector<Slicer*>& slicer_list)
 {
@@ -104,6 +284,7 @@ void Mold::process(std::vector<Slicer*>& slicer_list)
             mold_outline_above_per_mesh[mesh_idx] = layer.polygons_;
         }
         all_original_mold_outlines = all_original_mold_outlines.unionPolygons();
+        const mold_studio::Bounds original_bounds = mold_studio::boundsOf(all_original_mold_outlines);
 
         // cut out molds from all objects after generating mold outlines for all objects so that molds won't overlap into the casting cutout of another mold
 
@@ -118,6 +299,28 @@ void Mold::process(std::vector<Slicer*>& slicer_list)
             Slicer& slicer = *slicer_list[mesh_idx];
             SlicerLayer& layer = slicer.layers[layer_nr];
             layer.polygons_ = layer.polygons_.difference(all_original_mold_outlines);
+
+            const mold_studio::Options mold_studio_options = mold_studio::optionsFor(mesh);
+            if (mold_studio_options.enabled)
+            {
+                const mold_studio::Bounds exterior = mold_studio::boundsOf(layer.polygons_);
+                if (exterior.valid())
+                {
+                    // For silicone tooling create extra clearance around the
+                    // master, before applying the split/tooling details.
+                    if (mold_studio_options.silicone_gap > 0)
+                    {
+                        layer.polygons_ = layer.polygons_.difference(
+                            all_original_mold_outlines.offset(mold_studio_options.silicone_gap, ClipperLib::jtRound));
+                    }
+                    layer.polygons_ = mold_studio::addTabs(
+                        std::move(layer.polygons_), exterior, mold_studio_options, layer_nr, layer_count);
+                    layer.polygons_ = mold_studio::cutChannels(
+                        std::move(layer.polygons_), original_bounds, exterior, mold_studio_options, layer_nr, layer_count);
+                    layer.polygons_ = mold_studio::splitParts(
+                        std::move(layer.polygons_), exterior, mold_studio_options);
+                }
+            }
         }
     }
 }
