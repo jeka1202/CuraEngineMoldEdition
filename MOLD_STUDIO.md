@@ -27,7 +27,13 @@ have been added.
 
 ## Optional per-mesh engine settings
 
-These are **not** defined in the stock Cura GUI. The engine handles them when
+Stock Cura does not know these keys. A reversible configuration patch is now
+provided at `tools/install_mold_settings.py`; it modifies only the selected
+`fdmprinter.def.json`, saving a byte-exact `.mold-studio-original.bak` backup.
+It does **not** install the modified CuraEngine executable. Run the patch only
+after the engine build has been validated.
+
+The engine handles the parameters when
 they are explicitly supplied with the slicing request/CLI settings, as well as
 `mold_enabled=true`. Dimensions are in Cura's *usual millimeter setting units*
 (the engine converts them to micrometers via `coord_t`).
