@@ -35,7 +35,7 @@ they are explicitly supplied with the slicing request/CLI settings, as well as
 | Setting | Default | Meaning |
 |---|---:|---|
 | `mold_studio_enabled` | false | Opt in to prototype |
-| `mold_studio_parts` | 2 | 1 (no split), 2, 4 (3 is currently mapped to 4) |
+| `mold_studio_parts` | 2 | 1 (no split), 2, 3 (half + two quarters), 4 |
 | `mold_studio_split_gap` | 0.5 | Slot separating parts, mm |
 | `mold_studio_silicone_gap` | 0 | Additional clearance around master, mm |
 | `mold_studio_tab_extension` | 8 | Ear projection from outer shell, mm |
