@@ -1,0 +1,57 @@
+name: Mold Studio Windows x64 baseline
+
+on:
+  push:
+    branches: [mold-studio-5.14.1]
+    paths:
+      - ".github/workflows/mold-studio-windows.yml"
+      - "src/**"
+      - "include/**"
+      - "CMakeLists.txt"
+      - "conanfile.py"
+      - "conandata.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows x64 / CuraEngine 5.14.1
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Conan
+        shell: pwsh
+        run: |
+          python -m pip install 'conan>=2.7,<3'
+          conan config install https://github.com/ultimaker/conan-config.git
+          if ($LASTEXITCODE -ne 0) { throw 'Conan config failed' }
+          conan remote remove cura
+          conan profile detect --force
+      - name: Build original engine
+        shell: pwsh
+        run: |
+          conan build . --build=missing --update -s build_type=Release -c tools.build:skip_test=True
+          if ($LASTEXITCODE -ne 0) { throw 'Conan build failed' }
+      - name: Package Windows executable
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path build -Filter CuraEngine.exe -Recurse -File | Select-Object -First 1
+          if (-not $exe) { throw 'CuraEngine.exe not found' }
+          New-Item -ItemType Directory -Force artifact | Out-Null
+          Copy-Item $exe.FullName artifact/CuraEngine.exe
+          Get-ChildItem $exe.DirectoryName -Filter '*.dll' -File | Copy-Item -Destination artifact -Force
+          Copy-Item LICENSE artifact/LICENSE
+          Set-Content artifact/BUILD-INFO.txt 'Unmodified CuraEngine 5.14.1 baseline build. NOT tested as a drop-in replacement for installed Cura.'
+          & $exe.FullName help > artifact/engine-help.txt
+          if ($LASTEXITCODE -ne 0) { Write-Warning 'Help command failed. Build artifact still present.' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: curaengine-5.14.1-windows-x64-baseline
+          path: artifact/
+          if-no-files-found: error
