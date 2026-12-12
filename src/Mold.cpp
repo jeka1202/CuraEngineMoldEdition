@@ -177,9 +177,42 @@ Shape circle(coord_t cx, coord_t cy, coord_t diameter)
 
 // A vent is a short lateral cut through the shell to the outside. This is a
 // manually verified STARTING geometry, NOT an automatic trapped-air detector.
-Shape cutChannels(Shape shell, const Bounds& original, const Bounds& outer,
+// Return the leftmost/rightmost actual contour intersections at the Y level,
+// not merely the overall bounding box (which misses concave silhouettes).
+bool xExtentsAtY(const Shape& silhouette, coord_t y, coord_t& x_left, coord_t& x_right)
+{
+    bool found = false;
+    for (const Polygon& poly : silhouette)
+    {
+        const size_t n = poly.size();
+        for (size_t i = 0; i < n; ++i)
+        {
+            const Point2LL& a = poly[i];
+            const Point2LL& b = poly[(i + 1) % n];
+            if ((a.Y <= y && y < b.Y) || (b.Y <= y && y < a.Y))
+            {
+                const double t = double(y - a.Y) / double(b.Y - a.Y);
+                const coord_t x = static_cast<coord_t>(std::llround(a.X + t * double(b.X - a.X)));
+                if (! found)
+                {
+                    x_left = x_right = x;
+                    found = true;
+                }
+                else
+                {
+                    x_left = std::min(x_left, x);
+                    x_right = std::max(x_right, x);
+                }
+            }
+        }
+    }
+    return found;
+}
+
+Shape cutChannels(Shape shell, const Shape& silhouette, const Bounds& outer,
                   const Options& o, int layer_nr, int layer_count)
 {
+    const Bounds original = boundsOf(silhouette);
     if (! original.valid() || ! outer.valid()) return shell;
     const int top_bands = std::max(2, layer_count / 30);
     if (layer_nr < layer_count - top_bands) return shell;
@@ -193,9 +226,18 @@ Shape cutChannels(Shape shell, const Bounds& original, const Bounds& outer,
         const coord_t y1 = original.bottom + (original.top - original.bottom) / 3;
         const coord_t y2 = original.bottom + 2 * (original.top - original.bottom) / 3;
         const coord_t r = o.vent_diameter / 2;
-        // Side vents connect the original cavity boundary to each outer edge.
-        shell = shell.difference(rectangle(outer.left - r, y1 - r, original.left + r, y1 + r));
-        shell = shell.difference(rectangle(original.right - r, y2 - r, outer.right + r, y2 + r));
+        // Intersect the real silhouette, including concave shapes. Extend the
+        // passage into the cavity so that the vent is actually connected.
+        coord_t left = 0;
+        coord_t right = 0;
+        if (xExtentsAtY(silhouette, y1, left, right))
+        {
+            shell = shell.difference(rectangle(outer.left - r, y1 - r, left + 2 * r, y1 + r));
+        }
+        if (xExtentsAtY(silhouette, y2, left, right))
+        {
+            shell = shell.difference(rectangle(right - 2 * r, y2 - r, outer.right + r, y2 + r));
+        }
     }
     return shell;
 }
@@ -321,7 +363,7 @@ void Mold::process(std::vector<Slicer*>& slicer_list)
                     layer.polygons_ = mold_studio::addTabs(
                         std::move(layer.polygons_), exterior, mold_studio_options, layer_nr, layer_count);
                     layer.polygons_ = mold_studio::cutChannels(
-                        std::move(layer.polygons_), original_bounds, exterior, mold_studio_options, layer_nr, layer_count);
+                        std::move(layer.polygons_), all_original_mold_outlines, exterior, mold_studio_options, layer_nr, layer_count);
                     layer.polygons_ = mold_studio::splitParts(
                         std::move(layer.polygons_), exterior, mold_studio_options);
                 }
