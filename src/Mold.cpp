@@ -57,8 +57,6 @@ Options optionsFor(const Mesh& mesh)
     o.enabled = settingOr<bool>(settings, "mold_studio_enabled", false);
     if (! o.enabled) return o;
     o.parts = std::clamp(settingOr<int>(settings, "mold_studio_parts", 2), 1, 4);
-    // Supported counts are 1, 2, and 4. 3 maps to 4 (quartering).
-    if (o.parts == 3) o.parts = 4;
     o.split_gap = std::clamp(settingOr<coord_t>(settings, "mold_studio_split_gap", 500), coord_t(100), coord_t(3000));
     o.silicone_gap = std::clamp(settingOr<coord_t>(settings, "mold_studio_silicone_gap", 0), coord_t(0), coord_t(50000));
     o.tab_extension = std::clamp(settingOr<coord_t>(settings, "mold_studio_tab_extension", 8000), coord_t(2000), coord_t(30000));
@@ -131,9 +129,13 @@ Shape addTabs(Shape shell, const Bounds& b, const Options& o, int layer_nr, int 
     // Two exterior ears on opposite sides of the X split, at the front/back.
     shell = shell.unionPolygons(rectangle(mid_x - tab_half, b.bottom - o.tab_extension, mid_x + tab_half, b.bottom + o.tab_width / 3));
     shell = shell.unionPolygons(rectangle(mid_x - tab_half, b.top - o.tab_width / 3, mid_x + tab_half, b.top + o.tab_extension));
-    if (o.parts == 4)
+    if (o.parts >= 3)
     {
-        shell = shell.unionPolygons(rectangle(b.left - o.tab_extension, mid_y - tab_half, b.left + o.tab_width / 3, mid_y + tab_half));
+        // For 3 parts only the right half is divided horizontally.
+        if (o.parts == 4)
+        {
+            shell = shell.unionPolygons(rectangle(b.left - o.tab_extension, mid_y - tab_half, b.left + o.tab_width / 3, mid_y + tab_half));
+        }
         shell = shell.unionPolygons(rectangle(b.right - o.tab_width / 3, mid_y - tab_half, b.right + o.tab_extension, mid_y + tab_half));
     }
     (void)split_half;
@@ -147,9 +149,11 @@ Shape splitParts(Shape shell, const Bounds& b, const Options& o)
     const coord_t x = b.midX();
     const coord_t y = b.midY();
     Shape cuts = rectangle(x - o.split_gap / 2, b.bottom - pad, x + (o.split_gap + 1) / 2, b.top + pad);
-    if (o.parts == 4)
+    if (o.parts >= 3)
     {
-        cuts = cuts.unionPolygons(rectangle(b.left - pad, y - o.split_gap / 2, b.right + pad, y + (o.split_gap + 1) / 2));
+        cuts = cuts.unionPolygons(rectangle(
+            o.parts == 3 ? x : b.left - pad,
+            y - o.split_gap / 2, b.right + pad, y + (o.split_gap + 1) / 2));
     }
     return shell.difference(cuts);
 }
