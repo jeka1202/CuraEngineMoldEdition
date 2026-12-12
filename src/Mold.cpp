@@ -213,7 +213,8 @@ void Mold::process(std::vector<Slicer*>& slicer_list)
             if (mesh.settings_.get<bool>("mold_enabled"))
             {
                 has_any_mold = true;
-                mesh.expandXY(mesh.settings_.get<coord_t>("mold_width"));
+                const mold_studio::Options options = mold_studio::optionsFor(mesh);
+                mesh.expandXY(mesh.settings_.get<coord_t>("mold_width") + options.silicone_gap);
             }
         }
         if (! has_any_mold)
@@ -248,7 +249,7 @@ void Mold::process(std::vector<Slicer*>& slicer_list)
             {
                 continue;
             }
-            coord_t width = mesh.settings_.get<coord_t>("mold_width");
+            coord_t width = mesh.settings_.get<coord_t>("mold_width") + mold_studio::optionsFor(mesh).silicone_gap;
             coord_t open_polyline_width = mesh.settings_.get<coord_t>("wall_line_width_0");
             if (layer_nr == 0)
             {
